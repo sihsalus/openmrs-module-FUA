@@ -345,6 +345,7 @@ public class FuaController {
 		payload.put("uuid", visit.getUuid());
 		payload.put("auditInfo", buildAuditInfoPayload(visit));
 		payload.put("patient", buildPatientPayload(visit.getPatient()));
+		payload.put("sisInsuranceNumber", VisitSisCoverage.activeNumber(visit));
 		payload.put("visitType", buildVisitTypePayload(visit.getVisitType()));
 		payload.put("location", buildLocationPayload(visit.getLocation()));
 		payload.put("startDatetime", formatDate(visit.getStartDatetime()));
