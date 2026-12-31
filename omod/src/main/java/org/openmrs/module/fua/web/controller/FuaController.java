@@ -16,6 +16,7 @@ import org.apache.commons.logging.LogFactory;
 import org.openmrs.Encounter;
 import org.openmrs.EncounterProvider;
 import org.openmrs.EncounterRole;
+import org.openmrs.EncounterType;
 import org.openmrs.Location;
 import org.openmrs.Obs;
 import org.openmrs.Patient;
@@ -291,42 +292,37 @@ public class FuaController {
 		try {
             FuaGeneratorHeaders.create(); // Validate configuration before persisting a previous version.
 			
-			log.info("Generando FUA desde visita UUID: " + visitUuid);
+			log.info("Generando FUA desde visita");
 
 			Visit visit = Context.getVisitService().getVisitByUuid(visitUuid);
 
 			// Autenticación segura desde runtime.properties
 			if (visit == null) {
-				log.warn("No se pudo obtener la visita con UUID: " + visitUuid);
+				log.warn("No se pudo obtener la visita");
 				return ResponseEntity.status(HttpStatus.NOT_FOUND).body("No se pudo obtener la visita.");
 			}
 
 			String payload = new ObjectMapper().writeValueAsString(buildVisitPayload(visit));
 
-			FuaEstado estadoPendiente = fuaEstadoService.getEstado(1);
-
-			//HASTA ACA NO SE CAMBIA NADA
-
 			Fua fua = fuaService.getFuaByVisitUuid(visitUuid);
+			FuaEstado pending = fua == null ? fuaEstadoService.getEstado(1) : null;
 
+			// Wait for the new document before versioning or mutating a managed OpenMRS object.
+			// In particular, the recovery reader refuses new documents while serving existing ones.
+			String generatorUuid = generarFuadeFuaGenerator(payload);
 			if (fua == null) {
 				fua = new Fua();
-				
-				fua.setName("PRUEBA DE generateFuaFromVisit");
+				fua.setName("FUA");
 				fua.setVisitUuid(visitUuid);
-				fua.setPayload(payload);
-				fua.setFuaEstado(estadoPendiente);
-				fua.setFuaGeneratorUuid(generarFuadeFuaGenerator(fua));
-			}
-			else{
+				fua.setFuaEstado(pending);
+			} else {
 				fuaVersionService.saveFuaVersion(fua, "GenerateFromVisit");
-				fua.setPayload(payload);
-				fua.setFuaGeneratorUuid(generarFuadeFuaGenerator(fua));
 			}
-
+			fua.setPayload(payload);
+			fua.setFuaGeneratorUuid(generatorUuid);
 			fuaService.saveFua(fua);
 
-			log.info("FUA generado exitosamente desde visita UUID: " + visitUuid);
+			log.info("FUA generado desde visita");
 			return ResponseEntity.ok(fua);
 
 		} catch (HttpClientErrorException | HttpServerErrorException ex) {
@@ -345,6 +341,7 @@ public class FuaController {
 		payload.put("uuid", visit.getUuid());
 		payload.put("auditInfo", buildAuditInfoPayload(visit));
 		payload.put("patient", buildPatientPayload(visit.getPatient()));
+		payload.put("sisInsuranceNumber", VisitSisCoverage.activeNumber(visit));
 		payload.put("visitType", buildVisitTypePayload(visit.getVisitType()));
 		payload.put("location", buildLocationPayload(visit.getLocation()));
 		payload.put("startDatetime", formatDate(visit.getStartDatetime()));
@@ -412,6 +409,7 @@ public class FuaController {
 		Map<String, Object> payload = new LinkedHashMap<>();
 		payload.put("age", person.getAge());
 		payload.put("birthdate", formatDate(person.getBirthdate()));
+		payload.put("birthdateEstimated", person.getBirthdateEstimated());
 		payload.put("display", person.getPersonName() != null ? person.getPersonName().getFullName() : person.getUuid());
 		payload.put("gender", person.getGender());
 		payload.put("uuid", person.getUuid());
@@ -474,11 +472,13 @@ public class FuaController {
 		payload.put("uuid", location.getUuid());
 		payload.put("name", location.getName());
 		payload.put("display", location.getDisplayString());
+		payload.put("ipress", VisitIpress.from(location));
 		return payload;
 	}
 
 	private List<Map<String, Object>> buildEncounterPayloads(Visit visit) {
 		List<Map<String, Object>> encounters = new ArrayList<>();
+		Encounter outpatientNote = OutpatientNote.find(visit);
 		for (Encounter encounter : visit.getEncounters()) {
 			if (encounter == null || encounter.getVoided()) {
 				continue;
@@ -486,8 +486,18 @@ public class FuaController {
 
 			Map<String, Object> encounterPayload = new LinkedHashMap<>();
 			encounterPayload.put("encounterDatetime", formatDate(encounter.getEncounterDatetime()));
+			EncounterType type = encounter.getEncounterType();
+			if (type != null) {
+				Map<String, String> encounterType = new LinkedHashMap<>();
+				encounterType.put("uuid", type.getUuid());
+				// The legacy renderer selects "Triaje" by name and calls toFixed on a
+				// localized string. Keep observations intact and identify the type by UUID.
+				encounterType.put("display", type.getName());
+				encounterPayload.put("encounterType", encounterType);
+			}
 			encounterPayload.put("encounterProviders", buildEncounterProviderPayloads(encounter));
 			encounterPayload.put("obs", buildObsPayloads(encounter));
+			if (encounter.equals(outpatientNote)) OutpatientNote.addTo(encounter, encounterPayload);
 			encounters.add(encounterPayload);
 		}
 		return encounters;
@@ -836,7 +846,7 @@ public class FuaController {
 		return url;
 	}
 
-	private String generarFuadeFuaGenerator(Fua fua) {
+	private String generarFuadeFuaGenerator(String payload) {
 
 		try {
 			/* 1. Variables -------------------------------------------------- */
@@ -849,9 +859,9 @@ public class FuaController {
 
 			Map<String, Object> requestBody = new HashMap<>();
 			requestBody.put("payload",
-					StringUtils.isBlank(fua.getPayload())
+					StringUtils.isBlank(payload)
 							? null
-							: mapper.readTree(fua.getPayload()));
+							: mapper.readTree(payload));
 
 			requestBody.put("schemaType", "xd");
 			requestBody.put("outputType", "xd");
@@ -882,12 +892,15 @@ public class FuaController {
 
 			JsonNode root = mapper.readTree(response.getBody());
 
-			if (!root.has("uuid")) {
-				throw new RuntimeException("El microservicio no devolvió uuid");
+			JsonNode id = root == null ? null : root.get("uuid");
+			if (id == null || !id.isTextual() || !id.asText().matches(
+			        "(?i)[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")) {
+				throw new IllegalStateException("El generador no devolvió un identificador de documento válido");
 			}
-
-			return root.get("uuid").asText();
-
+			return id.asText();
+		} catch (HttpClientErrorException | HttpServerErrorException ex) {
+			// The caller preserves the status with a generic message and no upstream content.
+			throw ex;
 		} catch (Exception e) {
 			throw new RuntimeException(
 				"No se pudo completar la solicitud FUA.", e);
