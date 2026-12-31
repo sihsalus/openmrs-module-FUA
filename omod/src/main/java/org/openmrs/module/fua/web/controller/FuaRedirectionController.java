@@ -154,18 +154,18 @@ public class FuaRedirectionController {
 
             if (!response.getStatusCode().is2xxSuccessful()) {
                 return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                        .contentType(MediaType.TEXT_HTML)
+                        .contentType(FuaGeneratorHeaders.HTML_UTF8)
                         .body("<h2>No se pudo completar la solicitud FUA.</h2>");
             }
 
             return ResponseEntity
                     .ok()
-                    .contentType(MediaType.TEXT_HTML)
+                    .contentType(FuaGeneratorHeaders.HTML_UTF8)
                     .body(response.getBody());
         } catch (Exception ex) {
             log.error("FUA generator request failed");
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .contentType(MediaType.TEXT_HTML)
+                    .contentType(FuaGeneratorHeaders.HTML_UTF8)
                     .body("<h2>No se pudo completar la solicitud FUA.</h2>");
         }
     }

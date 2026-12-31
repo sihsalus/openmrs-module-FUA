@@ -1,13 +1,19 @@
 package org.openmrs.module.fua.web.utils;
 
+import java.nio.charset.StandardCharsets;
+
 import org.openmrs.api.AdministrationService;
 import org.openmrs.api.context.Context;
 import org.openmrs.module.fua.FuaConfig;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 
-/** Build generator authentication consistently, without defaults or secret logging. */
+/** Headers for generator requests and HTML previews. */
 public final class FuaGeneratorHeaders {
 	
+	// Spring's StringHttpMessageConverter defaults to Latin-1 for text/html without a charset.
+	public static final MediaType HTML_UTF8 = new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8);
+
 	private FuaGeneratorHeaders() {
 	}
 	

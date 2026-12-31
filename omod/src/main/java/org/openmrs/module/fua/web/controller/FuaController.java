@@ -734,7 +734,7 @@ public class FuaController {
 			// 5️⃣ Devolver HTML directamente
 			return ResponseEntity
 					.ok()
-					.contentType(MediaType.TEXT_HTML)
+					.contentType(FuaGeneratorHeaders.HTML_UTF8)
 					.body(response.getBody());
 
 		} catch (Exception e) {
