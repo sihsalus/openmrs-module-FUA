@@ -16,6 +16,7 @@ import org.apache.commons.logging.LogFactory;
 import org.openmrs.Encounter;
 import org.openmrs.EncounterProvider;
 import org.openmrs.EncounterRole;
+import org.openmrs.EncounterType;
 import org.openmrs.Location;
 import org.openmrs.Obs;
 import org.openmrs.Patient;
@@ -475,6 +476,7 @@ public class FuaController {
 		payload.put("uuid", location.getUuid());
 		payload.put("name", location.getName());
 		payload.put("display", location.getDisplayString());
+		payload.put("ipress", VisitIpress.from(location));
 		return payload;
 	}
 
@@ -487,6 +489,13 @@ public class FuaController {
 
 			Map<String, Object> encounterPayload = new LinkedHashMap<>();
 			encounterPayload.put("encounterDatetime", formatDate(encounter.getEncounterDatetime()));
+			EncounterType type = encounter.getEncounterType();
+			if (type != null) {
+				Map<String, String> encounterType = new LinkedHashMap<>();
+				encounterType.put("uuid", type.getUuid());
+				encounterType.put("name", type.getName());
+				encounterPayload.put("encounterType", encounterType);
+			}
 			encounterPayload.put("encounterProviders", buildEncounterProviderPayloads(encounter));
 			encounterPayload.put("obs", buildObsPayloads(encounter));
 			encounters.add(encounterPayload);
