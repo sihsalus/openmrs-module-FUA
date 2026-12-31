@@ -11,6 +11,9 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.openmrs.User;
+import org.openmrs.Visit;
+import org.openmrs.api.VisitService;
+import org.openmrs.module.fua.api.FuaVersionService;
 import org.openmrs.api.AdministrationService;
 import org.openmrs.api.APIException;
 import org.openmrs.api.context.Context;
@@ -34,6 +37,8 @@ import static org.junit.Assert.*;
 /** Capture real controller request construction; no network or patient data is used. */
 public class FuaGeneratorRequestTest {
 
+    private static final String RESULT_ID = "12345678-1234-4000-8000-000000000000";
+    private String response = "{\"uuid\":\"" + RESULT_ID + "\",\"results\":[]}";
     private AdministrationService previousAdministration;
     private final List<HttpEntity<?>> requests = new ArrayList<>();
     private final List<String> urls = new ArrayList<>();
@@ -98,9 +103,9 @@ public class FuaGeneratorRequestTest {
         assertEquals(HttpStatus.OK, controller.renderVisitInfo("synthetic-visit", "synthetic-format").getStatusCode());
         assertEquals(HttpStatus.OK, controller.renderFua("synthetic-visit").getStatusCode());
         assertEquals(HttpStatus.OK, controller.generateFuaPDF("synthetic-visit").getStatusCode());
-        Method create = FuaController.class.getDeclaredMethod("generarFuadeFuaGenerator", Fua.class);
+        Method create = FuaController.class.getDeclaredMethod("generarFuadeFuaGenerator", String.class);
         create.setAccessible(true);
-        assertEquals("synthetic-result", create.invoke(controller, fua));
+        assertEquals(RESULT_ID, create.invoke(controller, fua.getPayload()));
 
         assertEquals(7, requests.size());
         for (HttpEntity<?> request : requests) {
@@ -174,6 +179,67 @@ public class FuaGeneratorRequestTest {
         assertEquals(HttpStatus.BAD_REQUEST, controller.generateFuaPDF("synthetic-visit").getStatusCode());
     }
 
+    @Test
+    public void failedRegenerationDoesNotWriteAVersionOrChangeTheExistingDocument() throws Exception {
+        Fua existing = new Fua();
+        existing.setPayload("{\"example\":1}");
+        existing.setFuaGeneratorUuid("original");
+        List<String> writes = new ArrayList<>();
+        FuaController controller = controllerFor(existing);
+        inject(controller, "fuaService", FuaService.class, (proxy, method, args) -> {
+            if ("getFuaByVisitUuid".equals(method.getName())) return existing;
+            if ("saveFua".equals(method.getName())) {
+                writes.add("saved:" + existing.getFuaGeneratorUuid());
+                return existing;
+            }
+            throw new AssertionError(method.getName());
+        });
+        inject(controller, "fuaVersionService", FuaVersionService.class, (proxy, method, args) -> {
+            writes.add("previous:" + existing.getFuaGeneratorUuid() + ":" + existing.getPayload());
+            return null;
+        });
+
+        VisitService previous;
+        try {
+            previous = ServiceContext.getInstance().getVisitService();
+        } catch (APIException unavailable) {
+            previous = null;
+        }
+        Visit visit = new Visit();
+        visit.setEncounters(new java.util.LinkedHashSet<>());
+        ServiceContext.getInstance().setVisitService((VisitService) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { VisitService.class }, (proxy, method, args) -> visit));
+        try {
+            failTransport = true;
+            ResponseEntity<?> failure = controller.generateFuaFromVisit("example");
+            assertEquals(HttpStatus.BAD_REQUEST, failure.getStatusCode());
+            assertFalse(failure.getBody().toString().contains(token));
+            failTransport = false;
+            String valid = response;
+            for (String invalid : new String[] { "{}", "{\"uuid\":null}", "{\"uuid\":42}", "{\"uuid\":\"\"}",
+                    "{\"uuid\":\"not-a-document\"}", "broken" }) {
+                response = invalid;
+                assertTrue(controller.generateFuaFromVisit("example").getStatusCode().is5xxServerError());
+                assertTrue(writes.isEmpty());
+                assertEquals("{\"example\":1}", existing.getPayload());
+                assertEquals("original", existing.getFuaGeneratorUuid());
+            }
+            response = valid;
+            assertEquals(HttpStatus.OK, controller.generateFuaFromVisit("example").getStatusCode());
+            assertEquals(java.util.Arrays.asList("previous:original:{\"example\":1}", "saved:" + RESULT_ID), writes);
+            assertNotEquals("{\"example\":1}", existing.getPayload());
+        } finally {
+            ServiceContext.getInstance().setVisitService(previous);
+        }
+    }
+
+    private void inject(FuaController controller, String name, Class<?> type, java.lang.reflect.InvocationHandler handler)
+            throws Exception {
+        Field service = FuaController.class.getDeclaredField(name);
+        service.setAccessible(true);
+        service.set(controller, Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { type }, handler));
+    }
+
     private FuaController controllerFor(Fua fua) throws Exception {
         FuaController controller = new FuaController();
         Field service = FuaController.class.getDeclaredField("fuaService");
@@ -208,7 +274,7 @@ public class FuaGeneratorRequestTest {
                 if (type == byte[].class) {
                     return ResponseEntity.ok().contentType(generatorPdfContentType).body(type.cast(generatorPdf));
                 }
-                return new ResponseEntity<>(type.cast("{\"uuid\":\"synthetic-result\",\"results\":[]}"), HttpStatus.OK);
+                return new ResponseEntity<>(type.cast(response), HttpStatus.OK);
             }
         };
     }

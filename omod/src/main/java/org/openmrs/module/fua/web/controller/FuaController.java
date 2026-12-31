@@ -292,42 +292,37 @@ public class FuaController {
 		try {
             FuaGeneratorHeaders.create(); // Validate configuration before persisting a previous version.
 			
-			log.info("Generando FUA desde visita UUID: " + visitUuid);
+			log.info("Generando FUA desde visita");
 
 			Visit visit = Context.getVisitService().getVisitByUuid(visitUuid);
 
 			// Autenticación segura desde runtime.properties
 			if (visit == null) {
-				log.warn("No se pudo obtener la visita con UUID: " + visitUuid);
+				log.warn("No se pudo obtener la visita");
 				return ResponseEntity.status(HttpStatus.NOT_FOUND).body("No se pudo obtener la visita.");
 			}
 
 			String payload = new ObjectMapper().writeValueAsString(buildVisitPayload(visit));
 
-			FuaEstado estadoPendiente = fuaEstadoService.getEstado(1);
-
-			//HASTA ACA NO SE CAMBIA NADA
-
 			Fua fua = fuaService.getFuaByVisitUuid(visitUuid);
+			FuaEstado pending = fua == null ? fuaEstadoService.getEstado(1) : null;
 
+			// Wait for the new document before versioning or mutating a managed OpenMRS object.
+			// In particular, the recovery reader refuses new documents while serving existing ones.
+			String generatorUuid = generarFuadeFuaGenerator(payload);
 			if (fua == null) {
 				fua = new Fua();
-				
-				fua.setName("PRUEBA DE generateFuaFromVisit");
+				fua.setName("FUA");
 				fua.setVisitUuid(visitUuid);
-				fua.setPayload(payload);
-				fua.setFuaEstado(estadoPendiente);
-				fua.setFuaGeneratorUuid(generarFuadeFuaGenerator(fua));
-			}
-			else{
+				fua.setFuaEstado(pending);
+			} else {
 				fuaVersionService.saveFuaVersion(fua, "GenerateFromVisit");
-				fua.setPayload(payload);
-				fua.setFuaGeneratorUuid(generarFuadeFuaGenerator(fua));
 			}
-
+			fua.setPayload(payload);
+			fua.setFuaGeneratorUuid(generatorUuid);
 			fuaService.saveFua(fua);
 
-			log.info("FUA generado exitosamente desde visita UUID: " + visitUuid);
+			log.info("FUA generado desde visita");
 			return ResponseEntity.ok(fua);
 
 		} catch (HttpClientErrorException | HttpServerErrorException ex) {
@@ -849,7 +844,7 @@ public class FuaController {
 		return url;
 	}
 
-	private String generarFuadeFuaGenerator(Fua fua) {
+	private String generarFuadeFuaGenerator(String payload) {
 
 		try {
 			/* 1. Variables -------------------------------------------------- */
@@ -862,9 +857,9 @@ public class FuaController {
 
 			Map<String, Object> requestBody = new HashMap<>();
 			requestBody.put("payload",
-					StringUtils.isBlank(fua.getPayload())
+					StringUtils.isBlank(payload)
 							? null
-							: mapper.readTree(fua.getPayload()));
+							: mapper.readTree(payload));
 
 			requestBody.put("schemaType", "xd");
 			requestBody.put("outputType", "xd");
@@ -895,12 +890,15 @@ public class FuaController {
 
 			JsonNode root = mapper.readTree(response.getBody());
 
-			if (!root.has("uuid")) {
-				throw new RuntimeException("El microservicio no devolvió uuid");
+			JsonNode id = root == null ? null : root.get("uuid");
+			if (id == null || !id.isTextual() || !id.asText().matches(
+			        "(?i)[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")) {
+				throw new IllegalStateException("El generador no devolvió un identificador de documento válido");
 			}
-
-			return root.get("uuid").asText();
-
+			return id.asText();
+		} catch (HttpClientErrorException | HttpServerErrorException ex) {
+			// The caller preserves the status with a generic message and no upstream content.
+			throw ex;
 		} catch (Exception e) {
 			throw new RuntimeException(
 				"No se pudo completar la solicitud FUA.", e);
