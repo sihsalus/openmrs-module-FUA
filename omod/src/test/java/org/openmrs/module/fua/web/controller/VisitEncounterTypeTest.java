@@ -19,6 +19,7 @@ public class VisitEncounterTypeTest {
 		Visit visit = new Visit();
 		visit.setEncounters(new LinkedHashSet<>());
 		EncounterType type = new EncounterType();
+		type.setUuid("67a71486-1a54-468f-ac3e-7091a9a79584");
 		type.setName("Triaje");
 		type.setDescription("internal-data");
 		Encounter first = new Encounter();
@@ -37,7 +38,8 @@ public class VisitEncounterTypeTest {
 		assertEquals(2, values.size());
 		Map<?, ?> triage = (Map<?, ?>) ((Map<?, ?>) values.get(0)).get("encounterType");
 		assertEquals(type.getUuid(), triage.get("uuid"));
-		assertEquals("Triaje", triage.get("name"));
+		assertEquals("Triaje", triage.get("display"));
+		assertFalse("The old generator cannot render string weights by name", triage.containsKey("name"));
 		assertEquals(2, triage.size());
 		assertFalse(values.toString().contains("internal-data"));
 		assertFalse(((Map<?, ?>) values.get(1)).containsKey("encounterType"));

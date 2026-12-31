@@ -490,7 +490,9 @@ public class FuaController {
 			if (type != null) {
 				Map<String, String> encounterType = new LinkedHashMap<>();
 				encounterType.put("uuid", type.getUuid());
-				encounterType.put("name", type.getName());
+				// The legacy renderer selects "Triaje" by name and calls toFixed on a
+				// localized string. Keep observations intact and identify the type by UUID.
+				encounterType.put("display", type.getName());
 				encounterPayload.put("encounterType", encounterType);
 			}
 			encounterPayload.put("encounterProviders", buildEncounterProviderPayloads(encounter));
