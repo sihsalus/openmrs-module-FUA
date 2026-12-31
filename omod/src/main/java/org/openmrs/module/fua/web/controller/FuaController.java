@@ -414,6 +414,7 @@ public class FuaController {
 		Map<String, Object> payload = new LinkedHashMap<>();
 		payload.put("age", person.getAge());
 		payload.put("birthdate", formatDate(person.getBirthdate()));
+		payload.put("birthdateEstimated", person.getBirthdateEstimated());
 		payload.put("display", person.getPersonName() != null ? person.getPersonName().getFullName() : person.getUuid());
 		payload.put("gender", person.getGender());
 		payload.put("uuid", person.getUuid());
@@ -482,6 +483,7 @@ public class FuaController {
 
 	private List<Map<String, Object>> buildEncounterPayloads(Visit visit) {
 		List<Map<String, Object>> encounters = new ArrayList<>();
+		Encounter outpatientNote = OutpatientNote.find(visit);
 		for (Encounter encounter : visit.getEncounters()) {
 			if (encounter == null || encounter.getVoided()) {
 				continue;
@@ -498,6 +500,7 @@ public class FuaController {
 			}
 			encounterPayload.put("encounterProviders", buildEncounterProviderPayloads(encounter));
 			encounterPayload.put("obs", buildObsPayloads(encounter));
+			if (encounter.equals(outpatientNote)) OutpatientNote.addTo(encounter, encounterPayload);
 			encounters.add(encounterPayload);
 		}
 		return encounters;
