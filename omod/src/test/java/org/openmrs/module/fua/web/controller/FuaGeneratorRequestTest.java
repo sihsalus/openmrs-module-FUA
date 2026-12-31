@@ -27,12 +27,18 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.StringHttpMessageConverter;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.filter.CharacterEncodingFilter;
 import org.springframework.util.FileCopyUtils;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.client.HttpClientErrorException;
 
 import static org.junit.Assert.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Capture real controller request construction; no network or patient data is used. */
 public class FuaGeneratorRequestTest {
@@ -134,6 +140,33 @@ public class FuaGeneratorRequestTest {
             assertFalse(response.getBody().contains("synthetic-sensitive-upstream"));
             assertFalse(response.getBody().contains(token));
         }
+    }
+
+    @Test
+    public void visitPreviewWritesUtf8Bytes() throws Exception {
+        Fua fua = new Fua();
+        fua.setFuaGeneratorUuid("synthetic-generator-id");
+        assertUtf8Preview(controllerFor(fua), "/module/fua/RenderFUA/synthetic-visit");
+    }
+
+    @Test
+    public void formatPreviewWritesUtf8Bytes() throws Exception {
+        FuaRedirectionController formats = new FuaRedirectionController();
+        formats.restTemplate = recordingTransport();
+        assertUtf8Preview(formats, "/FUAFormat/synthetic-format/render");
+    }
+
+    private void assertUtf8Preview(Object controller, String path) throws Exception {
+        response = "<p>Atención · Ñawi – Núñez</p>";
+        // Check the bytes too. The servlet filter can report UTF-8 even when Spring wrote Latin-1.
+        MockMvcBuilders.standaloneSetup(controller)
+                .addFilters(new CharacterEncodingFilter("UTF-8", true))
+                .setMessageConverters(new StringHttpMessageConverter())
+                .build()
+                .perform(post(path).accept(MediaType.TEXT_HTML))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(response.getBytes(StandardCharsets.UTF_8)))
+                .andExpect(content().contentType("text/html;charset=UTF-8"));
     }
 
     @Test
