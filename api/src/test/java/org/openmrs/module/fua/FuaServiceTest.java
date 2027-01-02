@@ -115,6 +115,9 @@ public class FuaServiceTest {
         existingFua.setVersion(3);
         FuaEstado previousEstado = new FuaEstado();
         previousEstado.setId(2);
+        previousEstado.setNombre("VALIDACION");
+        previousEstado.setActivo(true);
+        existingFua.setActivo(true);
         existingFua.setFuaEstado(previousEstado);
         FuaEstado nuevoEstado = new FuaEstado();
         nuevoEstado.setId(1); // asignamos un ID válido

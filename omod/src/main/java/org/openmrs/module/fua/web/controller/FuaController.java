@@ -35,8 +35,10 @@ import org.openmrs.messagesource.MessageSourceService;
 import org.openmrs.module.fua.Fua;
 import org.openmrs.module.fua.FuaEstado;
 import org.openmrs.module.fua.FuaConfig;
+import org.openmrs.module.fua.api.AmbiguousFuaVisitException;
 import org.openmrs.module.fua.api.FuaEstadoService;
 import org.openmrs.module.fua.api.FuaService;
+import org.openmrs.module.fua.api.FuaSelection;
 import org.openmrs.module.fua.api.FuaVersionService;
 import org.openmrs.web.WebConstants;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -97,6 +99,10 @@ public class FuaController {
 	
 	private final String FORM_VIEW = "/module/fua/pages/addFua";
 	
+	private static <T> ResponseEntity<T> ambiguousVisit() {
+		return ResponseEntity.status(HttpStatus.CONFLICT).header(HttpHeaders.CACHE_CONTROL, "no-store").build();
+	}
+
 	@RequestMapping(method = RequestMethod.GET)
 	public String onGet(ModelMap model, @RequestParam(value = "fuaId", required = false) Integer fuaId) {
         FuaAccess.require(FuaConfig.READ_FUA_PRIVILEGE);
@@ -214,6 +220,8 @@ public class FuaController {
 					.contentType(MediaType.APPLICATION_JSON)
 					.body(remoteResp.getBody());
 
+		} catch (AmbiguousFuaVisitException conflict) {
+			return ambiguousVisit();
 		} catch (Exception ex) {
 			return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
 					.body("No se pudo completar la solicitud FUA.");
@@ -325,6 +333,8 @@ public class FuaController {
 			log.info("FUA generado desde visita");
 			return ResponseEntity.ok(fua);
 
+		} catch (AmbiguousFuaVisitException conflict) {
+			return ambiguousVisit();
 		} catch (HttpClientErrorException | HttpServerErrorException ex) {
 			log.error("FUA request failed");
 			return ResponseEntity.status(ex.getStatusCode()).body("No se pudo completar la solicitud FUA.");
@@ -653,11 +663,30 @@ public class FuaController {
             FuaEstado nuevoEstado = fuaEstadoService.getEstado(nuevoEstadoId);
             Fua fua = fuaService.updateEstadoFua(fuaId, nuevoEstado);
             return ResponseEntity.ok(fua);
+		} catch (AmbiguousFuaVisitException conflict) {
+			return ambiguousVisit();
 		} catch (Exception e) {
 			log.error("FUA request failed");
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Error interno al actualizar el estado del FUA.");
 		}
 	}
+
+    @RequestMapping(value = "/solicitudes/emitir", method = RequestMethod.PUT, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseBody
+    public ResponseEntity<Void> issueSelectedFua(@RequestBody FuaSelection selection) {
+        FuaAccess.require(FuaConfig.UPDATE_FUA_PRIVILEGE);
+        FuaAccess.require(FuaConfig.READ_FUA_PRIVILEGE);
+        try {
+            FuaEstado issued = FuaSelection.issuedStatus(fuaEstadoService.getAllEstados());
+            fuaService.issueSelectedFua(selection, issued);
+            return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL, "no-store").build();
+        } catch (AmbiguousFuaVisitException conflict) {
+            return ambiguousVisit();
+        } catch (Exception error) {
+            log.error("Could not confirm FUA status");
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).header(HttpHeaders.CACHE_CONTROL, "no-store").build();
+        }
+    }
 
 	// Método para obtener la URL base del generador FUA
 	private String getFuaGeneratorBaseUrl() {
@@ -679,15 +708,25 @@ public class FuaController {
 			produces = MediaType.TEXT_HTML_VALUE
 	)
 	@ResponseBody
-	public ResponseEntity<String> renderFua(@PathVariable String visitUuid) {
+    public ResponseEntity<String> renderFua(@PathVariable String visitUuid) {
         FuaAccess.require(FuaConfig.READ_FUA_PRIVILEGE);
+        return renderFua(visitUuid, null);
+    }
 
-		try {
+    @RequestMapping(value = "/solicitudes/vista", method = RequestMethod.POST,
+            consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.TEXT_HTML_VALUE)
+    @ResponseBody
+    public ResponseEntity<String> renderSelectedFua(@RequestBody FuaSelection selection) {
+        FuaAccess.require(FuaConfig.READ_FUA_PRIVILEGE);
+        if (selection == null) {
+            return ambiguousVisit();
+        }
+        return renderFua(selection.visitUuid, selection);
+    }
 
-			log.info("Renderizando FUA para visita UUID: " + visitUuid);
-
-			// 1️⃣ Buscar FUA en BD
-			Fua fua = fuaService.getFuaByVisitUuid(visitUuid);
+    private ResponseEntity<String> renderFua(String visitUuid, FuaSelection selection) {
+        try {
+            Fua fua = selection == null ? fuaService.getFuaByVisitUuid(visitUuid) : fuaService.getSelectedFua(selection);
 
 			
 			if (fua == null) {
@@ -706,10 +745,9 @@ public class FuaController {
 			String baseUrl = getFuaGeneratorBaseUrl();
 			String remoteUrl = baseUrl
 					+ "/ws/FUAFromVisit/"
-					+ fua.getFuaGeneratorUuid()
+					+ UriUtils.encodePathSegment(fua.getFuaGeneratorUuid(), StandardCharsets.UTF_8)
 					+ "/render";
 
-			log.info("Llamando a microservicio: " + remoteUrl);
 
 			// 3️⃣ Headers
 			HttpHeaders headers = FuaGeneratorHeaders.create();
@@ -731,12 +769,19 @@ public class FuaController {
 						.body("<h2>Error renderizando FUA</h2>");
 			}
 
+            // Recheck after the remote call. A concurrent cancellation must not release the old bytes.
+            if (selection != null) {
+                fuaService.getSelectedFua(selection);
+            }
 			// 5️⃣ Devolver HTML directamente
 			return ResponseEntity
 					.ok()
+					.header(HttpHeaders.CACHE_CONTROL, "no-store")
 					.contentType(FuaGeneratorHeaders.HTML_UTF8)
 					.body(response.getBody());
 
+		} catch (AmbiguousFuaVisitException conflict) {
+			return ambiguousVisit();
 		} catch (Exception e) {
 
 			log.error("FUA request failed");
@@ -755,14 +800,25 @@ public class FuaController {
 			produces = MediaType.APPLICATION_PDF_VALUE
 	)
 	@ResponseBody
-	public ResponseEntity<byte[]> generateFuaPDF(@PathVariable String visitUuid) {
+    public ResponseEntity<byte[]> generateFuaPDF(@PathVariable String visitUuid) {
         FuaAccess.require(FuaConfig.READ_FUA_PRIVILEGE);
+        return generateFuaPDF(visitUuid, null);
+    }
 
-		try {
+    @RequestMapping(value = "/solicitudes/pdf", method = RequestMethod.POST,
+            consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_PDF_VALUE)
+    @ResponseBody
+    public ResponseEntity<byte[]> downloadSelectedFua(@RequestBody FuaSelection selection) {
+        FuaAccess.require(FuaConfig.READ_FUA_PRIVILEGE);
+        if (selection == null) {
+            return ambiguousVisit();
+        }
+        return generateFuaPDF(selection.visitUuid, selection);
+    }
 
-			log.info("Generando PDF de FUA para visita UUID: " + visitUuid);
-
-			Fua fua = fuaService.getFuaByVisitUuid(visitUuid);
+    private ResponseEntity<byte[]> generateFuaPDF(String visitUuid, FuaSelection selection) {
+        try {
+            Fua fua = selection == null ? fuaService.getFuaByVisitUuid(visitUuid) : fuaService.getSelectedFua(selection);
 			if (fua == null) {
 				return ResponseEntity
 						.status(HttpStatus.NOT_FOUND)
@@ -782,8 +838,6 @@ public class FuaController {
 					+ "/ws/FUAFromVisit/"
 					+ UriUtils.encodePathSegment(fua.getFuaGeneratorUuid(), StandardCharsets.UTF_8)
 					+ "/generatePDF";
-
-			log.info("Llamando a microservicio para PDF: " + remoteUrl);
 
 			HttpHeaders headers = FuaGeneratorHeaders.create();
 
@@ -811,13 +865,20 @@ public class FuaController {
 						.body("El generador no devolvió un PDF válido.".getBytes(StandardCharsets.UTF_8));
 			}
 
+            // Recheck after the remote call. A concurrent cancellation must not release the old bytes.
+            if (selection != null) {
+                fuaService.getSelectedFua(selection);
+            }
 			HttpHeaders responseHeaders = new HttpHeaders();
 			responseHeaders.setContentType(MediaType.APPLICATION_PDF);
+			responseHeaders.setCacheControl("no-store");
 			responseHeaders.setContentLength(pdf.length);
 			responseHeaders.set("Content-Disposition", "attachment; filename=\"FUA-" + visitUuid + ".pdf\"");
 
 			return new ResponseEntity<>(pdf, responseHeaders, HttpStatus.OK);
 
+		} catch (AmbiguousFuaVisitException conflict) {
+			return ambiguousVisit();
 		} catch (HttpClientErrorException | HttpServerErrorException ex) {
 
 			log.error("FUA request failed");

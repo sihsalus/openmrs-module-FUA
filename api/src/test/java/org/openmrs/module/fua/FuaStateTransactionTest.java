@@ -51,6 +51,9 @@ public class FuaStateTransactionTest {
                     fua.setVersion(row.getInt("revision"));
                     FuaEstado estado = new FuaEstado();
                     estado.setId(row.getInt("state"));
+                    estado.setNombre("PENDIENTE");
+                    estado.setActivo(true);
+                    fua.setActivo(true);
                     fua.setFuaEstado(estado);
                     return fua;
                 }, id);

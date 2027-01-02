@@ -37,10 +37,24 @@ public interface FuaService extends OpenmrsService {
 	@Transactional(readOnly = true)
 	Fua getFuaByUuid(String uuid) throws APIException;
 	
+	/**
+	 * @return the only request for the visit, or null if it has none
+	 * @throws AmbiguousFuaVisitException if the visit has a closed request or more than one request
+	 */
 	@Authorized(FuaConfig.READ_FUA_PRIVILEGE)
 	@Transactional(readOnly = true)
 	Fua getFuaByVisitUuid(String visitUuid) throws APIException;
 	
+    /** Require an exact selection, including a single current request within the visit. */
+    @Authorized(FuaConfig.READ_FUA_PRIVILEGE)
+    @Transactional(readOnly = true)
+    Fua getSelectedFua(FuaSelection selection) throws APIException;
+
+    /** Recheck the request and archive the previous state in the same transaction as issuance. */
+    @Authorized(value = { FuaConfig.READ_FUA_PRIVILEGE, FuaConfig.UPDATE_FUA_PRIVILEGE }, requireAll = true)
+    @Transactional
+    void issueSelectedFua(FuaSelection selection, FuaEstado issued) throws APIException;
+
 	@Authorized(FuaConfig.READ_FUA_PRIVILEGE)
 	@Transactional(readOnly = true)
 	Fua getFuaById(Integer id) throws APIException;
