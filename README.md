@@ -60,8 +60,7 @@ Configuration and access for 1.0.90
 ----------------------------------
 
 Related distribution issue: https://github.com/sihsalus/sihsalus/issues/244.
-The distribution already uses 1.0.89; this candidate completes the remaining
-configuration and access work without replacing a published artifact.
+The configuration and access requirements introduced in 1.0.90 still apply.
 
 All generator calls use the current `fua.generator.headerName` and
 `fua.generator.headerValue` global properties through one header builder.
@@ -88,10 +87,44 @@ Anonymous requests receive 401 and authenticated callers without the operation's
 privilege receive 403 before controller work. Service authorization remains in
 place for non-HTTP consumers.
 
-State changes use the existing authorized `updateEstadoFua` service. The prior
-version, revision increment and state update share its transaction; a persistence
-failure rolls back all of them. Generator failures return generic errors without
-upstream response bodies or exception details.
+Selecting and issuing a request (1.1.2)
+---------------------------------------
+
+The inbox and patient chart must send the exact selection from the most recent
+listing. The three operations under `/ws/module/fua/solicitudes` take the same
+JSON object with `id`, `uuid`, `visitUuid`, `version`, `estadoId` and
+`fuaGeneratorUuid`. Send identifiers only. No clinical payload is needed.
+
+- `POST /vista` returns UTF-8 HTML and `POST /pdf` returns the PDF. Both require
+  `Read Fua`. The service checks the full visit before and after contacting
+  the generator. Only the persisted generator identifier is used for retrieval.
+- `PUT /emitir` requires `Read Fua` and `Update Fua`. The viewer requests it
+  only after starting a validated PDF download for a pending request. It
+  rechecks the selection under a write lock, resolves one active `EMITIDO`
+  (or `DESCARGADO`) by name, saves the previous version and increments the
+  revision in the same transaction. Success returns HTTP 204. A reprint
+  preserves the previous state. This internal event does not prove the file was
+  saved, signed by a clinician or accepted by SIS.
+
+A selection must identify the only active request with an active, named state
+other than `CANCELADO` or `ANULADO`. A previous cancelled row may coexist if
+it has a different document. A stale selection, missing current row, second
+current row or shared document returns HTTP 409 without a document. Refresh
+the list and refer unresolved cases to Seguros. Never choose by update time.
+The generic `estado/update` operation cannot issue a request. A persistence
+failure rolls back the status and version history together.
+
+Visit-only callers cannot disambiguate history. The legacy preview, download
+and generation routes reject multiple rows or a single closed row with HTTP
+409. The first request for an empty visit remains possible. Neither the
+physical FUA number nor existing history is rewritten.
+
+Coordinate with the matching frontend. Pause issuance, update the module
+first and then the viewer. Check access, both pages of a synthetic FUA, status
+and reprint before reopening. Older viewers cannot confirm issuance on this
+module. New viewers never fall back to the older visit-only routes. If either
+component fails, keep issuance paused while restoring the previous pair
+(viewer first) and reconcile any downloads with the FUA lead.
 
 Validation and rollout
 ----------------------
@@ -115,8 +148,9 @@ disclosing its values, the immutable module/backend images, a recoverable backup
 and a non-administrator FUA test role. Verify list, generate, render, PDF and state
 update against a journaled synthetic visit. Confirm both allowed and denied
 operations, historical-version preservation and absence of duplicate records.
-Publish 1.0.90 only after required review/CI, then change the distribution pin in a
-separate reviewed change. This branch neither publishes nor deploys the module.
+A merge to main can publish 1.1.2 through the release workflow. Obtain review and
+release approval first. Change the distribution pin separately after verifying
+the published artifact. The module pull request does not deploy the distribution.
 
 Rollback preserves existing FUA records, versions and global properties. Restoring
 the previous module also restores its previous access/configuration behavior; it

@@ -21,7 +21,11 @@ import org.openmrs.api.context.ServiceContext;
 import org.openmrs.api.context.UserContext;
 import org.openmrs.module.fua.Fua;
 import org.openmrs.module.fua.FuaConfig;
+import org.openmrs.module.fua.api.AmbiguousFuaVisitException;
 import org.openmrs.module.fua.api.FuaService;
+import org.openmrs.module.fua.FuaEstado;
+import org.openmrs.module.fua.api.FuaSelection;
+import org.openmrs.module.fua.api.FuaEstadoService;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -82,7 +86,8 @@ public class FuaGeneratorRequestTest {
             public boolean isAuthenticated() { return true; }
             @Override
             public boolean hasPrivilege(String privilege) {
-                return "Read Fua".equals(privilege) || "Manage Fua".equals(privilege);
+                return "Read Fua".equals(privilege) || "Manage Fua".equals(privilege)
+                        || "Update Fua".equals(privilege);
             }
         });
     }
@@ -264,6 +269,120 @@ public class FuaGeneratorRequestTest {
         } finally {
             ServiceContext.getInstance().setVisitService(previous);
         }
+    }
+
+    @Test
+    public void ambiguousVisitStopsEveryVisitBasedDocumentActionBeforeTransportOrWrites() throws Exception {
+        FuaController controller = controllerFor(null);
+        inject(controller, "fuaService", FuaService.class, (proxy, method, args) -> {
+            assertEquals("getFuaByVisitUuid", method.getName());
+            throw new AmbiguousFuaVisitException();
+        });
+        VisitService previous;
+        try {
+            previous = ServiceContext.getInstance().getVisitService();
+        } catch (APIException unavailable) {
+            previous = null;
+        }
+        Visit visit = new Visit();
+        visit.setEncounters(new java.util.LinkedHashSet<>());
+        ServiceContext.getInstance().setVisitService((VisitService) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { VisitService.class }, (proxy, method, args) -> visit));
+        try {
+            assertAmbiguous(controller.renderFua("synthetic"));
+            assertAmbiguous(controller.generateFuaPDF("synthetic"));
+            assertAmbiguous(controller.renderVisitInfo("synthetic", "test-format"));
+            assertAmbiguous(controller.generateFuaFromVisit("synthetic"));
+            assertTrue(requests.isEmpty());
+        } finally {
+            ServiceContext.getInstance().setVisitService(previous);
+        }
+    }
+
+    @Test
+    public void selectedPreviewAndPdfUseThePersistedDocumentAndRecheckEachResponse() throws Exception {
+        Fua stored = new Fua();
+        stored.setFuaGeneratorUuid("stored-document");
+        FuaSelection selected = new FuaSelection();
+        FuaController controller = controllerFor(stored);
+        List<Object> reads = new ArrayList<>();
+        inject(controller, "fuaService", FuaService.class, (proxy, method, args) -> {
+            assertEquals("getSelectedFua", method.getName());
+            assertSame(selected, args[0]);
+            reads.add(args[0]);
+            return stored;
+        });
+        response = "<p>Ñawi</p>";
+        ResponseEntity<String> preview = controller.renderSelectedFua(selected);
+        assertEquals(response, preview.getBody());
+        assertEquals("no-store", preview.getHeaders().getCacheControl());
+        assertEquals(2, reads.size());
+        assertArrayEquals(generatorPdf, controller.downloadSelectedFua(selected).getBody());
+        assertEquals(4, reads.size());
+        assertEquals(2, urls.size());
+        assertTrue(urls.get(0).endsWith("/stored-document/render"));
+        assertTrue(urls.get(1).endsWith("/stored-document/generatePDF"));
+    }
+
+    @Test
+    public void discardsBothDocumentsIfTheSelectionChangesDuringTheRemoteCall() throws Exception {
+        Fua stored = new Fua();
+        stored.setFuaGeneratorUuid("stored-document");
+        FuaController controller = controllerFor(stored);
+        FuaSelection selected = new FuaSelection();
+        assertAmbiguous(controller.renderSelectedFua(null));
+        assertAmbiguous(controller.downloadSelectedFua(null));
+        assertTrue(requests.isEmpty());
+        List<Object> reads = new ArrayList<>();
+        inject(controller, "fuaService", FuaService.class, (proxy, method, args) -> {
+            assertEquals("getSelectedFua", method.getName());
+            reads.add(args[0]);
+            if (reads.size() % 2 == 0) throw new AmbiguousFuaVisitException();
+            return stored;
+        });
+        assertAmbiguous(controller.renderSelectedFua(selected));
+        assertAmbiguous(controller.downloadSelectedFua(selected));
+        assertEquals(2, requests.size());
+        assertEquals(4, reads.size());
+    }
+
+    @Test
+    public void onlyConfirmsTheSelectedRowWithOneActiveIssuedState() throws Exception {
+        FuaController controller = controllerFor(null);
+        FuaSelection selected = new FuaSelection();
+        List<FuaEstado> catalogue = new ArrayList<>();
+        List<Object> updates = new ArrayList<>();
+        FuaEstado issued = new FuaEstado();
+        issued.setId(17);
+        issued.setNombre("EMITIDO");
+        issued.setActivo(true);
+        inject(controller, "fuaEstadoService", FuaEstadoService.class, (proxy, method, args) -> {
+            assertEquals("getAllEstados", method.getName());
+            return catalogue;
+        });
+        inject(controller, "fuaService", FuaService.class, (proxy, method, args) -> {
+            assertEquals("issueSelectedFua", method.getName());
+            assertSame(selected, args[0]);
+            assertSame(issued, args[1]);
+            updates.add(args[0]);
+            return null;
+        });
+        assertAmbiguous(controller.issueSelectedFua(selected));
+        assertTrue(updates.isEmpty());
+        catalogue.add(issued);
+        ResponseEntity<Void> result = controller.issueSelectedFua(selected);
+        assertEquals(HttpStatus.NO_CONTENT, result.getStatusCode());
+        assertEquals("no-store", result.getHeaders().getCacheControl());
+        catalogue.add(issued);
+        assertAmbiguous(controller.issueSelectedFua(selected));
+        assertEquals(1, updates.size());
+        assertTrue(requests.isEmpty());
+    }
+
+    private static void assertAmbiguous(ResponseEntity<?> response) {
+        assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+        assertFalse(response.hasBody());
     }
 
     private void inject(FuaController controller, String name, Class<?> type, java.lang.reflect.InvocationHandler handler)

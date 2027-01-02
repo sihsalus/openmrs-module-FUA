@@ -11,6 +11,7 @@ import org.openmrs.User;
 import org.openmrs.api.context.Context;
 import org.openmrs.api.context.UserContext;
 import org.openmrs.module.fua.web.utils.FuaAccess;
+import org.openmrs.module.fua.api.FuaSelection;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,6 +32,7 @@ public class FuaControllerAccessTest {
         Map<String, String> operations = new HashMap<>();
         for (String name : new String[] { "onGet", "getAllFuas", "getFuaByUuid", "getFuasByPatientUuid",
                 "getFuaById", "getSolicitudesFUA", "renderFua", "generateFuaPDF", "getAllEstados",
+                "renderSelectedFua", "downloadSelectedFua",
                 "redirectFuaFormatGetRequest", "redirectFuaFormatRenderRequest" }) {
             operations.put(name, "Read Fua");
         }
@@ -39,6 +41,7 @@ public class FuaControllerAccessTest {
             operations.put(name, "Manage Fua");
         }
         operations.put("actualizarEstadoFua", "Update Fua");
+        operations.put("issueSelectedFua", "Update Fua");
         int mapped = 0;
         for (Object controller : controllers) {
             for (Method method : controller.getClass().getDeclaredMethods()) {
@@ -54,7 +57,7 @@ public class FuaControllerAccessTest {
                 }
             }
         }
-        assertEquals(19, mapped);
+        assertEquals(22, mapped);
     }
 
     @Test
@@ -73,7 +76,8 @@ public class FuaControllerAccessTest {
         Method[] methods = {
             FuaController.class.getMethod("generateFuaFromVisit", String.class),
             FuaController.class.getMethod("renderVisitInfo", String.class, String.class),
-            FuaController.class.getMethod("actualizarEstadoFua", Integer.class, Map.class)
+            FuaController.class.getMethod("actualizarEstadoFua", Integer.class, Map.class),
+            FuaController.class.getMethod("issueSelectedFua", FuaSelection.class)
         };
         for (Method method : methods) {
             try {

@@ -10,6 +10,8 @@ import org.openmrs.module.fua.FuaVersion;
 import org.openmrs.module.fua.api.dao.FuaVersionDao;
 
 import org.openmrs.module.fua.api.FuaService;
+import org.openmrs.module.fua.api.FuaSelection;
+import org.openmrs.module.fua.api.AmbiguousFuaVisitException;
 import org.openmrs.module.fua.api.dao.FuaDao;
 
 import org.apache.commons.lang3.StringUtils; 
@@ -63,6 +65,24 @@ public class FuaServiceImpl extends BaseOpenmrsService implements FuaService {
 			throw new APIException("Estado FUA no válido");
 		}
 		
+        // Old clients cannot prove which document was downloaded.
+        if (FuaSelection.isIssued(nuevoEstado) || !FuaSelection.isCurrent(fua)) {
+            throw new AmbiguousFuaVisitException();
+        }
+        return changeStatus(fua, nuevoEstado);
+    }
+
+    @Override
+    public void issueSelectedFua(FuaSelection selection, FuaEstado issued) {
+        Fua current = dao.getSelectedFua(selection, true);
+        if (!"PENDIENTE".equalsIgnoreCase(current.getFuaEstado().getNombre().trim())
+                || !FuaSelection.isIssued(issued) || !Boolean.TRUE.equals(issued.getActivo()) || issued.getId() == null) {
+            throw new AmbiguousFuaVisitException();
+        }
+        changeStatus(current, issued);
+    }
+
+    private Fua changeStatus(Fua fua, FuaEstado nuevoEstado) {
 		FuaVersion previous = new FuaVersion(fua);
 		previous.setDescripcion("Update estado de FUA");
 		versionDao.saveFuaVersion(previous);
@@ -79,6 +99,11 @@ public class FuaServiceImpl extends BaseOpenmrsService implements FuaService {
 		return dao.getFuaByVisitUuid(visitUuid);
 	}
 	
+    @Override
+    public Fua getSelectedFua(FuaSelection selection) throws APIException {
+        return dao.getSelectedFua(selection, false);
+    }
+
 	public Fua getFuaById(Integer id) throws APIException {
 		return dao.getFua(id);
 	}
